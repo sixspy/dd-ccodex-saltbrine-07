@@ -129,6 +129,94 @@
     return n.toFixed(2) + " 吨";
   }
 
+  function escapeHtml(v) {
+    return String(v == null ? "" : v)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  /**
+   * 坨余扣余徽章的唯一真值口径（saltbrine-07 甲路线）。
+   * 绿色「可扣」必须同时满足服务端 deductible===true、余盐>0、未被活锁占用；
+   * 抢锁败方/扣尽坨永远不会走到绿色分支 —— 首页不得亮可扣假绿。
+   */
+  function availabilityBadge(row) {
+    if (
+      row &&
+      row.deductible === true &&
+      Number(row.remain_ton) > 1e-6 &&
+      !row.locked
+    ) {
+      return { text: "可扣", cls: "sb-badge-ok" };
+    }
+    if (row && row.locked) {
+      return { text: "占用中", cls: "sb-badge-locked" };
+    }
+    return { text: "已扣尽", cls: "sb-badge-empty" };
+  }
+
+  function availabilityBadgeHtml(row) {
+    const b = availabilityBadge(row || {});
+    const tone = b.text === "可扣" ? "ok" : "no";
+    return (
+      '<span class="sb-badge ' + b.cls + '" data-sb-deduct-badge="' + tone + '">' +
+      b.text +
+      "</span>"
+    );
+  }
+
+  /** 渲染坨余可扣实况表（盐田首页与发运扣余页共用，数据来自 /api/mound/availability）。 */
+  async function renderMoundAvailability(tbodyId) {
+    const tb = document.getElementById(tbodyId);
+    if (!tb) return [];
+    try {
+      const res = await api("/api/mound/availability");
+      const items = res.items || [];
+      if (!items.length) {
+        tb.innerHTML = '<tr><td colspan="5">暂无堆坨拓印记录</td></tr>';
+        return items;
+      }
+      tb.innerHTML = items
+        .map(function (r) {
+          const lockText = r.locked
+            ? "占用中 " + escapeHtml(r.lock_owner_masked || "")
+            : "空闲";
+          return (
+            '<tr data-mound-id="' +
+            r.id +
+            '" data-deductible="' +
+            (r.deductible ? "true" : "false") +
+            '">' +
+            "<td>" +
+            escapeHtml(r.mound_code) +
+            "</td>" +
+            "<td>" +
+            escapeHtml(r.yard_slot) +
+            "</td>" +
+            "<td>" +
+            formatTon(r.remain_ton) +
+            "</td>" +
+            "<td>" +
+            lockText +
+            "</td>" +
+            "<td>" +
+            availabilityBadgeHtml(r) +
+            "</td>" +
+            "</tr>"
+          );
+        })
+        .join("");
+      return items;
+    } catch (err) {
+      tb.innerHTML =
+        '<tr><td colspan="5">坨余实况加载失败：' + escapeHtml(err.message || err) + "</td></tr>";
+      return [];
+    }
+  }
+
   function renderTable(tbodyId, rows, columns) {
     const tb = document.getElementById(tbodyId);
     if (!tb) return;
@@ -167,6 +255,8 @@
       { key: "ship_ton", format: formatTon },
       { key: "shipped_at" },
     ]);
+    // 盐田首页：木桩拓印坨余可扣实况（假绿防线，服务端真值驱动）
+    renderMoundAvailability("sb-home-mound-tbody");
   }
 
   async function pageLogin() {
@@ -375,12 +465,36 @@
     requireAuth();
     mountTopbar("mounds");
     const mounds = await api("/api/mound/list");
-    renderTable("sb-mound-tbody", mounds.items, [
+    const availMap = {};
+    try {
+      const avail = await api("/api/mound/availability");
+      (avail.items || []).forEach(function (r) {
+        availMap[r.id] = r;
+      });
+    } catch (_e) {
+      /* 状态列降级为按余盐推断，不影响台账主表 */
+    }
+    const rows = (mounds.items || []).map(function (m) {
+      return Object.assign({}, m, {
+        _avail: availMap[m.id] || {
+          deductible: Number(m.remain_ton) > 1e-6,
+          locked: false,
+          remain_ton: m.remain_ton,
+        },
+      });
+    });
+    renderTable("sb-mound-tbody", rows, [
       { key: "mound_code" },
       { key: "yard_slot" },
       { key: "cert_code" },
       { key: "stacked_ton", format: formatTon },
       { key: "remain_ton", format: formatTon },
+      {
+        key: "_avail",
+        format: function (_v, row) {
+          return availabilityBadgeHtml(row._avail);
+        },
+      },
     ]);
     const form = document.getElementById("sb-mound-form");
     const user = getUser();
@@ -417,6 +531,8 @@
       { key: "consignee" },
       { key: "shipped_at" },
     ]);
+    // 发运扣余页：开扣前展示同坨占锁与可扣真值，败方错误仍由告警条呈现
+    renderMoundAvailability("sb-ship-mound-avail-tbody");
     const form = document.getElementById("sb-ship-form");
     const user = getUser();
     if (form && user.role === "writer") {
@@ -498,5 +614,8 @@
     mountTopbar: mountTopbar,
     showAlert: showAlert,
     renderTable: renderTable,
+    escapeHtml: escapeHtml,
+    availabilityBadge: availabilityBadge,
+    renderMoundAvailability: renderMoundAvailability,
   };
 })();

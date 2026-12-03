@@ -315,6 +315,12 @@ def mound_yards(_: SessionTicket = Depends(require_reader)):
     return {"items": mound_flow.yard_inventory()}
 
 
+@app.get("/api/mound/availability")
+def mound_availability(_: SessionTicket = Depends(require_reader)):
+    """盐田首页/发运页的坨余可扣实况：服务端裁定可扣/占用中/已扣尽。"""
+    return {"items": mound_flow.availability()}
+
+
 @app.post("/api/mound/stack")
 def mound_stack(body: MoundBody, ticket: SessionTicket = Depends(require_writer)):
     try:
@@ -342,6 +348,7 @@ def ship_dispatch(body: ShipBody, ticket: SessionTicket = Depends(require_writer
             body.mound_id,
             body.ship_ton,
             body.consignee,
+            owner=ticket.token,
         )
     except PolicyViolation as e:
         raise policy_to_http(e) from e
